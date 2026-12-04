@@ -46,6 +46,13 @@ const brandingAPIVersion = "2025-09-30.clover"
 // displayNameField is the form field of [Options.DisplayName].
 const displayNameField = "branding_settings[display_name]"
 
+// statementSuffixField is the form field of [Options.StatementSuffix].
+const statementSuffixField = "payment_intent_data[statement_descriptor_suffix]"
+
+// StatementSuffixMaxLength is the longest [Options.StatementSuffix]. The API itself takes 22 characters, but the whole
+// descriptor (`PREFIX* SUFFIX`) is cut at 22, and only 10 are certain to fit after any prefix an account may have.
+const StatementSuffixMaxLength = 10
+
 // maxBody is the most that is read from a Stripe response or from a webhook body.
 const maxBody = 1 << 20
 
@@ -67,6 +74,7 @@ type Client struct {
 	service       string
 	account       string
 	displayName   string // empty only with Options.KeepAccountName
+	suffix        string // Options.StatementSuffix
 	http          *http.Client
 	baseURL       string
 }
@@ -112,6 +120,14 @@ type Options struct {
 	// (its own key, or [Options.Account]): the tenant is the merchant and the name is theirs.
 	KeepAccountName bool
 
+	// StatementSuffix, when set, ends the line on the buyer's card statement of every ONE-OFF payment this client opens
+	// (`payment_intent_data[statement_descriptor_suffix]`): Stripe shows `PREFIX* SUFFIX`, where PREFIX is the account's
+	// shortened descriptor, and for such a payment that replaces the account's full static descriptor. It is a parameter of
+	// each payment and changes nothing in the account. At most [StatementSuffixMaxLength] characters: printable ASCII, at
+	// least one letter, none of < > \ ' " *. Subscriptions never carry it (Stripe makes their charges itself), and payments
+	// by other methods than card show the account's static descriptor. Empty sends nothing.
+	StatementSuffix string
+
 	// HTTPClient, when given, replaces the default one (a 20 second timeout).
 	HTTPClient *http.Client
 }
@@ -130,6 +146,11 @@ func New(o Options) (*Client, error) {
 	case name != "" && o.KeepAccountName:
 		return nil, fmt.Errorf("stripepay: Options.DisplayName and Options.KeepAccountName contradict each other: set one")
 	}
+	if o.StatementSuffix != "" {
+		if err := checkStatementSuffix(o.StatementSuffix); err != nil {
+			return nil, err
+		}
+	}
 	h := o.HTTPClient
 	if h == nil {
 		h = &http.Client{Timeout: 20 * time.Second}
@@ -140,10 +161,34 @@ func New(o Options) (*Client, error) {
 		service:       o.Service,
 		account:       strings.TrimSpace(o.Account),
 		displayName:   name,
+		suffix:        o.StatementSuffix,
 		http:          h,
 		baseURL:       defaultBaseURL,
 	}, nil
 }
+
+func checkStatementSuffix(s string) error {
+	letter := false
+	for _, r := range s {
+		if r < ' ' || r > '~' || strings.ContainsRune(`<>\'"*`, r) {
+			return fmt.Errorf("stripepay: Options.StatementSuffix %q has %q, which a statement descriptor cannot carry", s, r)
+		}
+		letter = letter || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+	}
+	switch {
+	case !letter:
+		return fmt.Errorf("stripepay: Options.StatementSuffix %q needs at least one letter", s)
+	case len(s) > StatementSuffixMaxLength:
+		return fmt.Errorf("stripepay: Options.StatementSuffix %q has %d characters and at most %d are sure to fit on the statement",
+			s, len(s), StatementSuffixMaxLength)
+	case s != strings.TrimSpace(s):
+		return fmt.Errorf("stripepay: Options.StatementSuffix %q starts or ends with a space", s)
+	}
+	return nil
+}
+
+// StatementSuffix is what one-off payments add to the card statement, or "" when they add nothing.
+func (c *Client) StatementSuffix() string { return c.suffix }
 
 // Enabled reports whether this client can charge. Without a key, it cannot.
 func (c *Client) Enabled() bool { return c.secret != "" }

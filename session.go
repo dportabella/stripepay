@@ -535,6 +535,10 @@ func (c *Client) CreateSession(ctx context.Context, p SessionParams) (*Session, 
 		f.Set("payment_intent_data[application_fee_amount]", strconv.FormatInt(p.ApplicationFeeCents, 10))
 	}
 
+	if c.suffix != "" && p.Recurring == nil { // Stripe refuses payment_intent_data on a subscription
+		f.Set(statementSuffixField, c.suffix)
+	}
+
 	// The project's mark, which is the first thing verification looks at.
 	f.Set("metadata["+MetadataService+"]", c.service)
 	// Sorted, so that the same call twice builds the same request and a test can compare it.
