@@ -168,6 +168,12 @@ s, err := c.ExpireSession(ctx, row.SessionID)
 // s.Status == "complete": somebody finished on it; verify it as on the return page.
 ```
 
+**What Stripe kept** from a payment, which it does not give back on a refund (to pass it on to the buyer, who has to be told before paying):
+
+```go
+fee, currency, err := c.PaymentFee(ctx, s.PaymentIntent) // an error while Stripe has not written it yet: ask again later
+```
+
 ## Subscriptions
 
 A session with `Recurring` is a **subscription**: `AmountCents` is the price of one period,
