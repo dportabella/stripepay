@@ -53,6 +53,12 @@ const statementSuffixField = "payment_intent_data[statement_descriptor_suffix]"
 // descriptor (`PREFIX* SUFFIX`) is cut at 22, and only 10 are certain to fit after any prefix an account may have.
 const StatementSuffixMaxLength = 10
 
+// The length of a whole statement descriptor, which is what [Options.SubscriptionDescriptor] is.
+const (
+	StatementDescriptorMinLength = 5
+	StatementDescriptorMaxLength = 22
+)
+
 // maxBody is the most that is read from a Stripe response or from a webhook body.
 const maxBody = 1 << 20
 
@@ -75,6 +81,7 @@ type Client struct {
 	account       string
 	displayName   string // empty only with Options.KeepAccountName
 	suffix        string // Options.StatementSuffix
+	subDescriptor string // Options.SubscriptionDescriptor
 	http          *http.Client
 	baseURL       string
 }
@@ -124,9 +131,19 @@ type Options struct {
 	// (`payment_intent_data[statement_descriptor_suffix]`): Stripe shows `PREFIX* SUFFIX`, where PREFIX is the account's
 	// shortened descriptor, and for such a payment that replaces the account's full static descriptor. It is a parameter of
 	// each payment and changes nothing in the account. At most [StatementSuffixMaxLength] characters: printable ASCII, at
-	// least one letter, none of < > \ ' " *. Subscriptions never carry it (Stripe makes their charges itself), and payments
-	// by other methods than card show the account's static descriptor. Empty sends nothing.
+	// least one letter, none of < > \ ' " *. Subscriptions never carry it (Stripe makes their charges itself: see
+	// SubscriptionDescriptor), and payments by other methods than card show the account's static descriptor. Empty sends
+	// nothing.
 	StatementSuffix string
+
+	// SubscriptionDescriptor, when set, is the WHOLE line on the buyer's statement for the charges of every subscription
+	// this client opens with an inline price, the first one and every renewal. Stripe takes no suffix on a subscription:
+	// it reads the descriptor from the invoice or from the Product, so the session charges a Product that carries it
+	// (created on first use under an id made from its contents; the account's settings are not touched). From 5 to 22
+	// characters, same character rules as StatementSuffix; it has to reflect the name you trade under. It does not apply
+	// to a [SessionParams.PriceID]: that Price's Product is yours, so such a session is refused and you set
+	// `statement_descriptor` on the Product yourself.
+	SubscriptionDescriptor string
 
 	// HTTPClient, when given, replaces the default one (a 20 second timeout).
 	HTTPClient *http.Client
@@ -151,6 +168,11 @@ func New(o Options) (*Client, error) {
 			return nil, err
 		}
 	}
+	if o.SubscriptionDescriptor != "" {
+		if err := checkSubscriptionDescriptor(o.SubscriptionDescriptor); err != nil {
+			return nil, err
+		}
+	}
 	h := o.HTTPClient
 	if h == nil {
 		h = &http.Client{Timeout: 20 * time.Second}
@@ -162,33 +184,47 @@ func New(o Options) (*Client, error) {
 		account:       strings.TrimSpace(o.Account),
 		displayName:   name,
 		suffix:        o.StatementSuffix,
+		subDescriptor: o.SubscriptionDescriptor,
 		http:          h,
 		baseURL:       defaultBaseURL,
 	}, nil
 }
 
 func checkStatementSuffix(s string) error {
+	return checkStatementText("StatementSuffix", s, 1, StatementSuffixMaxLength, "are sure to fit on the statement")
+}
+
+func checkSubscriptionDescriptor(s string) error {
+	return checkStatementText("SubscriptionDescriptor", s, StatementDescriptorMinLength, StatementDescriptorMaxLength, "fit on the statement")
+}
+
+// checkStatementText checks a text that Stripe is going to put on a statement against its rules for those.
+func checkStatementText(field, s string, minLen, maxLen int, why string) error {
 	letter := false
 	for _, r := range s {
 		if r < ' ' || r > '~' || strings.ContainsRune(`<>\'"*`, r) {
-			return fmt.Errorf("stripepay: Options.StatementSuffix %q has %q, which a statement descriptor cannot carry", s, r)
+			return fmt.Errorf("stripepay: Options.%s %q has %q, which a statement descriptor cannot carry", field, s, r)
 		}
 		letter = letter || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
 	}
 	switch {
 	case !letter:
-		return fmt.Errorf("stripepay: Options.StatementSuffix %q needs at least one letter", s)
-	case len(s) > StatementSuffixMaxLength:
-		return fmt.Errorf("stripepay: Options.StatementSuffix %q has %d characters and at most %d are sure to fit on the statement",
-			s, len(s), StatementSuffixMaxLength)
+		return fmt.Errorf("stripepay: Options.%s %q needs at least one letter", field, s)
+	case len(s) < minLen:
+		return fmt.Errorf("stripepay: Options.%s %q has %d characters and at least %d are needed", field, s, len(s), minLen)
+	case len(s) > maxLen:
+		return fmt.Errorf("stripepay: Options.%s %q has %d characters and at most %d %s", field, s, len(s), maxLen, why)
 	case s != strings.TrimSpace(s):
-		return fmt.Errorf("stripepay: Options.StatementSuffix %q starts or ends with a space", s)
+		return fmt.Errorf("stripepay: Options.%s %q starts or ends with a space", field, s)
 	}
 	return nil
 }
 
 // StatementSuffix is what one-off payments add to the card statement, or "" when they add nothing.
 func (c *Client) StatementSuffix() string { return c.suffix }
+
+// SubscriptionDescriptor is the statement line of the subscriptions this client opens, or "" when it sets none.
+func (c *Client) SubscriptionDescriptor() string { return c.subDescriptor }
 
 // Enabled reports whether this client can charge. Without a key, it cannot.
 func (c *Client) Enabled() bool { return c.secret != "" }

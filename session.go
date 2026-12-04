@@ -419,6 +419,11 @@ func (c *Client) CreateSession(ctx context.Context, p SessionParams) (*Session, 
 		}
 	}
 
+	if p.Recurring != nil && c.subDescriptor != "" && p.PriceID != "" {
+		return nil, fmt.Errorf("stripepay: Options.SubscriptionDescriptor cannot be applied to the PriceID %s: "+
+			"set statement_descriptor on that price's product, and do not set the option on this client", p.PriceID)
+	}
+
 	f := url.Values{}
 	f.Set("mode", "payment")
 	if p.Recurring != nil {
@@ -442,12 +447,21 @@ func (c *Client) CreateSession(ctx context.Context, p SessionParams) (*Session, 
 	} else {
 		f.Set("line_items[0][price_data][currency]", strings.ToLower(p.Currency))
 		f.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(p.AmountCents, 10))
-		f.Set("line_items[0][price_data][product_data][name]", p.Name)
-		if p.Description != "" {
-			f.Set("line_items[0][price_data][product_data][description]", p.Description)
-		}
-		if p.TaxCode != "" {
-			f.Set("line_items[0][price_data][product_data][tax_code]", p.TaxCode)
+		if p.Recurring != nil && c.subDescriptor != "" {
+			// An inline product cannot carry a statement descriptor, so the subscription is on one that does.
+			id, err := c.subscriptionProduct(ctx, p.Name, p.Description, p.TaxCode)
+			if err != nil {
+				return nil, err
+			}
+			f.Set("line_items[0][price_data][product]", id)
+		} else {
+			f.Set("line_items[0][price_data][product_data][name]", p.Name)
+			if p.Description != "" {
+				f.Set("line_items[0][price_data][product_data][description]", p.Description)
+			}
+			if p.TaxCode != "" {
+				f.Set("line_items[0][price_data][product_data][tax_code]", p.TaxCode)
+			}
 		}
 		if p.TaxBehavior != "" {
 			f.Set("line_items[0][price_data][tax_behavior]", string(p.TaxBehavior))

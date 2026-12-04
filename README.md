@@ -65,8 +65,13 @@ charged, which is what a multi-tenant service does when it charges into a tenant
 (`payment_intent_data[statement_descriptor_suffix]`): the buyer reads `PREFIX* SUFFIX`, with the account's shortened
 descriptor as the prefix, instead of the account's full static descriptor. It is a parameter of each payment; the account is
 not touched. At most 10 characters (what always fits after any prefix), printable ASCII with at least one letter and none of
-``< > \ ' " *``; anything else makes `New` fail. A subscription never carries it, because Stripe creates its charges itself
-(its descriptor comes from the Invoice, the Product or the account), and non-card payments show the static descriptor. See
+``< > \ ' " *``; anything else makes `New` fail. A subscription never carries it, because Stripe creates its charges itself: for those there is
+`Options.SubscriptionDescriptor`, the **whole** line (5 to 22 characters, same character rules), which Stripe reads from the
+invoice or from the Product. With it, a subscription with an inline price is charged on a Product that carries it, created on
+first use under an id made from the service, the descriptor, the name, the description and the tax code; one that was changed
+or archived by hand stops the session. A subscription on a `PriceID` is refused with the option set: set
+`statement_descriptor` on that price's Product yourself and leave the option out. Neither touches the account's settings.
+Non-card payments show the static descriptor. See
 [Stripe: statement descriptors](https://docs.stripe.com/get-started/account/statement-descriptors). Adding or changing it
 changes the request of a session: opening again a session first asked for less than 24 hours earlier with the same
 idempotency key is refused by Stripe.
